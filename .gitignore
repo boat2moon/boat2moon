@@ -42,3 +42,5 @@ next-env.d.ts
 
 # generated media barrel files
 **/_media.ts
+
+.open-next
