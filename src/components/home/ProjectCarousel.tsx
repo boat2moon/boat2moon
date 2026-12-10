@@ -209,8 +209,9 @@ export default function ProjectCarousel({
                         ref={(el) => {
                           videoRefs.current[index] = el;
                         }}
-                        // 接近视口且闸门放行后才设置 src，poster 始终先显示
-                        src={canLoadMedia ? item.src : undefined}
+                        // 仅「接近视口 + 闸门放行 + 当前 slide」才下载视频本体，
+                        // 避免整组 slide 并发拉流掐断连接；其余 slide 由 poster 保证内容完整。
+                        src={canLoadMedia && index === currentIndex ? item.src : undefined}
                         poster={item.poster}
                         className="h-full w-full object-cover"
                         controls={!item.gifLike}
@@ -218,10 +219,21 @@ export default function ProjectCarousel({
                         muted
                         loop
                         playsInline
-                        preload={
-                          canLoadMedia ? (index === currentIndex ? "auto" : "metadata") : "none"
-                        }
-                        onCanPlay={() => handleVideoReady(index)}
+                        preload={canLoadMedia && index === currentIndex ? "auto" : "none"}
+                        onCanPlay={() => {
+                          handleVideoReady(index);
+                          const v = videoRefs.current[index];
+                          if (v && index === currentIndex && canLoadMedia && isOnScreen) {
+                            v.play().catch(() => {});
+                          }
+                        }}
+                        onError={(e) => {
+                          // 网络抖动导致加载失败时重试一次，仍失败则保留 poster
+                          const el = e.currentTarget;
+                          if (el.dataset.retried) return;
+                          el.dataset.retried = "1";
+                          window.setTimeout(() => el.load(), 1500);
+                        }}
                       />
                     </div>
                   </>
