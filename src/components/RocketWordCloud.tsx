@@ -3,7 +3,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { wordCloudData as baseWords, type WordCloudData } from "../data/wordCloudData";
 import { ROCKET_MASK_DATA_URI } from "../data/rocketMaskData";
+import { markHeroReady } from "@/lib/mediaGate";
 import MatrixRocketPlaceholder from "./MatrixRocketPlaceholder";
+
+/** 二进制火箭最短展示时长（毫秒），从首次内容绘制算起，避免一闪而过 */
+const MIN_ROCKET_DISPLAY_MS = 2200;
+/** 火箭淡出 / 词云淡入的交叉过渡时长（毫秒） */
+const CROSSFADE_MS = 700;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type EChartsInstance = any;
@@ -201,6 +207,10 @@ export default function RocketWordCloud() {
   const chartRef = useRef<HTMLDivElement>(null);
   const chartInstanceRef = useRef<EChartsInstance>(null);
   const [isLoaded, setIsLoaded] = useState(false);
+  // 词云是否可显示（满足火箭最短展示时长后才置真）
+  const [showChart, setShowChart] = useState(false);
+  // 火箭占位是否已彻底移除（交叉淡出结束后卸载，停止其 CSS 动画）
+  const [placeholderGone, setPlaceholderGone] = useState(false);
   // 缓存 echarts 模块引用，避免重复导入
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const echartsRef = useRef<any>(null);
@@ -238,6 +248,29 @@ export default function RocketWordCloud() {
       setIsLoaded(true);
     });
   }, []);
+
+  // 词云就绪后，保证二进制火箭至少展示 MIN_ROCKET_DISPLAY_MS（从首次内容绘制算起），
+  // 再交叉淡入词云；随后放行媒体加载闸门。
+  useEffect(() => {
+    if (!isLoaded) return;
+
+    const fcp =
+      performance.getEntriesByType("paint").find((e) => e.name === "first-contentful-paint")
+        ?.startTime ?? 0;
+    const elapsed = performance.now() - fcp;
+    const wait = Math.max(0, MIN_ROCKET_DISPLAY_MS - elapsed);
+
+    const showTimer = window.setTimeout(() => {
+      setShowChart(true);
+      markHeroReady(); // 词云开始呈现 → 放行项目媒体加载
+    }, wait);
+    const goneTimer = window.setTimeout(() => setPlaceholderGone(true), wait + CROSSFADE_MS);
+
+    return () => {
+      window.clearTimeout(showTimer);
+      window.clearTimeout(goneTimer);
+    };
+  }, [isLoaded]);
 
   useEffect(() => {
     if (!chartRef.current || !isLoaded) return;
@@ -399,16 +432,21 @@ export default function RocketWordCloud() {
 
   return (
     <div className="relative w-full h-full">
-      {/* echarts 加载中时显示 Matrix 风格二进制飞船 */}
-      {!isLoaded && (
-        <div className="absolute inset-0 z-10">
+      {/* 二进制火箭占位：满足最短展示时长后交叉淡出，淡出结束再卸载以停止其动画 */}
+      {!placeholderGone && (
+        <div
+          className={`absolute inset-0 z-10 transition-opacity pointer-events-none
+          ${showChart ? "opacity-0" : "opacity-100"}`}
+          style={{ transitionDuration: `${CROSSFADE_MS}ms` }}
+        >
           <MatrixRocketPlaceholder />
         </div>
       )}
       <div
         ref={chartRef}
         className={`w-full h-full min-h-[280px] sm:min-h-[360px] lg:min-h-[500px] transition-opacity
-          duration-500 ${!isLoaded ? "opacity-0" : "opacity-100"}`}
+          ${showChart ? "opacity-100" : "opacity-0"}`}
+        style={{ transitionDuration: `${CROSSFADE_MS}ms` }}
       />
       {/* 二进制尾焰效果 - 组件挂载后立刻启动 */}
       <BinaryFlame />

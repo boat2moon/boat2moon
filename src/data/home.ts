@@ -89,7 +89,13 @@ export const projects: ProjectMeta[] = [
     title: "RobotPrinter AI-Island",
     description:
       "一个有趣的 React 组件库——机器人吐纸条！可用于 AI 对话、快捷指令、数据处理等场景，自带独特的 3D 动画效果和交互体验，支持拖拽、玻璃态风格、智能睡眠等丰富功能。",
-    media: [{ type: "video", src: "/videos/robot-printer-demo.mp4" }],
+    media: [
+      {
+        type: "video",
+        src: "/videos/robot-printer-demo.mp4",
+        poster: "/videos/robot-printer-demo.poster.webp",
+      },
+    ],
     aspectRatio: "4/3",
     tags: [
       "React",
@@ -110,8 +116,16 @@ export const projects: ProjectMeta[] = [
     description:
       "基于 InfiniteTalk 与 WanVideo 的中文语音驱动口型同步视频生成工作流。输入单张参考图与音频，即可在 32GB 显存环境稳定生成高质量说话人视频。",
     media: [
-      { type: "video", src: "/videos/infinitetalk-demo.mp4" },
-      { type: "video", src: "/videos/infinitetalk-demo-2.mp4" },
+      {
+        type: "video",
+        src: "/videos/infinitetalk-demo.mp4",
+        poster: "/videos/infinitetalk-demo.poster.webp",
+      },
+      {
+        type: "video",
+        src: "/videos/infinitetalk-demo-2.mp4",
+        poster: "/videos/infinitetalk-demo-2.poster.webp",
+      },
     ],
     aspectRatio: "4/3",
     tags: ["ComfyUI", "Wan2.1", "InfiniteTalk", "AIGC", "Video Generation"],

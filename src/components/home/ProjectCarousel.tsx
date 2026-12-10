@@ -4,10 +4,18 @@ import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import Image, { type StaticImageData } from "next/image";
 import { useCallback, useEffect, useState, useRef } from "react";
 import { cn } from "@/lib/utils";
+import { subscribeMediaGate } from "@/lib/mediaGate";
 
 export type MediaItem =
   | { type: "image"; src: string | StaticImageData }
-  | { type: "video"; src: string };
+  | {
+      type: "video";
+      src: string;
+      /** 首帧占位图（极小），视频加载前先显示，保证快速滚动时内容完整 */
+      poster?: string;
+      /** GIF 替代视频：无控制条、自动循环，且不暂停自动轮播 */
+      gifLike?: boolean;
+    };
 
 type ProjectCarouselProps = {
   media: MediaItem[];
@@ -23,13 +31,25 @@ export default function ProjectCarousel({
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isHovered, setIsHovered] = useState(false);
   const [isThrottled, setIsThrottled] = useState(false);
-  /* eslint-disable @typescript-eslint/no-unused-vars */
   const [resetTimer, setResetTimer] = useState(0); // 用于重置自动轮播定时器
-  /* eslint-enable @typescript-eslint/no-unused-vars */
 
   // 追踪图片/视频的加载状态
   const [loadedSet, setLoadedSet] = useState<Set<number>>(new Set());
   const [videoReadySet, setVideoReadySet] = useState<Set<number>>(new Set());
+
+  // 是否接近视口（提前 1200px 预加载），一旦接近就保持
+  const [isNear, setIsNear] = useState(false);
+  // 是否真正在视口内（用于播放/暂停视频，节省 CPU）
+  const [isOnScreen, setIsOnScreen] = useState(false);
+  // 首屏带宽闸门是否已放行
+  const [gateOpen, setGateOpen] = useState(false);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
+  const prevIndexRef = useRef(0);
+
+  // 只有「接近视口 + 闸门放行」时才真正下载视频
+  const canLoadMedia = isNear && gateOpen;
 
   const handleImageLoad = useCallback((index: number) => {
     setLoadedSet((prev) => {
@@ -47,39 +67,75 @@ export default function ProjectCarousel({
     });
   }, []);
 
-  const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
-
   // 只有多张媒体资源时才启用自动轮播
   const hasMultipleItems = media.length > 1;
   const currentItem = media[currentIndex];
-  const isCurrentVideo = currentItem?.type === "video";
+  // 仅「带控制条的真实视频」暂停自动轮播；GIF 替代视频不暂停
+  const isCurrentRealVideo = currentItem?.type === "video" && !currentItem.gifLike;
+
+  // 订阅首屏闸门
+  useEffect(() => subscribeMediaGate(() => setGateOpen(true)), []);
+
+  // 接近视口检测（大 rootMargin 提前预加载）+ 在屏检测（播放/暂停）
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+
+    const nearObserver = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setIsNear(true);
+          nearObserver.disconnect(); // 一旦接近就保持，不再取消加载
+        }
+      },
+      { rootMargin: "1200px 0px" },
+    );
+    nearObserver.observe(el);
+
+    const screenObserver = new IntersectionObserver(
+      ([entry]) => setIsOnScreen(entry.isIntersecting),
+      { threshold: 0.05 },
+    );
+    screenObserver.observe(el);
+
+    return () => {
+      nearObserver.disconnect();
+      screenObserver.disconnect();
+    };
+  }, []);
 
   useEffect(() => {
-    // 如果只有一张图，或者是视频，或者正在悬停，则不自动轮播
-    // (悬停时暂停轮播是常见交互，方便用户查看细节)
-    if (!hasMultipleItems || isHovered || isCurrentVideo) return;
+    // 单图 / 真实视频 / 悬停时不自动轮播
+    if (!hasMultipleItems || isHovered || isCurrentRealVideo) return;
 
     const interval = setInterval(() => {
       setCurrentIndex((prev) => (prev + 1) % media.length);
     }, 3000); // 3秒自动切换
 
     return () => clearInterval(interval);
-  }, [hasMultipleItems, isHovered, media.length, resetTimer, isCurrentVideo]);
+  }, [hasMultipleItems, isHovered, media.length, resetTimer, isCurrentRealVideo]);
 
-  // 当切走时，暂停所有视频，并播放当前视频
+  // 切换 / 在屏状态变化时：播放当前视频，暂停其余
   useEffect(() => {
+    const indexChanged = prevIndexRef.current !== currentIndex;
+    prevIndexRef.current = currentIndex;
+
     videoRefs.current.forEach((video, idx) => {
-      if (video) {
-        if (idx !== currentIndex) {
-          video.pause();
-        } else {
-          // 当前轮播到该视频，尝试重置到开头并播放
-          video.currentTime = 0;
-          video.play().catch((err) => console.log("Auto-play prevented:", err));
-        }
+      if (!video) return;
+      if (idx !== currentIndex) {
+        video.pause();
+        return;
       }
+      if (!canLoadMedia || !isOnScreen) {
+        video.pause();
+        return;
+      }
+      if (indexChanged) video.currentTime = 0;
+      video.play().catch(() => {
+        /* 自动播放被浏览器拦截时忽略 */
+      });
     });
-  }, [currentIndex]);
+  }, [currentIndex, canLoadMedia, isOnScreen]);
 
   const handlePrev = (e: React.MouseEvent) => {
     e.preventDefault(); // 防止触发父级 Link 跳转
@@ -94,19 +150,20 @@ export default function ProjectCarousel({
   };
 
   const handleNext = (e: React.MouseEvent) => {
-    e.preventDefault(); // 防止触发父级 Link 跳转
+    e.preventDefault();
     e.stopPropagation();
 
     if (isThrottled) return;
     setIsThrottled(true);
-    setTimeout(() => setIsThrottled(false), 500); // 500ms 节流，对应过渡动画时长
+    setTimeout(() => setIsThrottled(false), 500);
 
     setCurrentIndex((prev) => (prev + 1) % media.length);
-    setResetTimer((prev) => prev + 1); // 重置定时器
+    setResetTimer((prev) => prev + 1);
   };
 
   return (
     <div
+      ref={rootRef}
       className="relative w-full overflow-hidden rounded-md bg-zinc-100 dark:bg-zinc-800"
       style={{ aspectRatio }}
       onMouseEnter={() => setIsHovered(true)}
@@ -127,16 +184,18 @@ export default function ProjectCarousel({
               >
                 {item.type === "video" ? (
                   <>
-                    {/* 视频骨架屏占位 */}
-                    {!videoReadySet.has(index) && (
-                      <div className="absolute inset-0 media-skeleton flex items-center justify-center">
+                    {/* 无 poster 时才显示骨架屏；有 poster 时首帧图即内容 */}
+                    {!item.poster && !videoReadySet.has(index) && (
+                      <div
+                        className="absolute inset-0 media-skeleton flex items-center justify-center"
+                      >
                         <Loader2 className="h-8 w-8 animate-spin text-zinc-400 dark:text-zinc-500" />
                       </div>
                     )}
                     <div
                       className={cn(
                         "h-full w-full transition-opacity duration-500",
-                        videoReadySet.has(index) ? "opacity-100" : "opacity-0",
+                        item.poster || videoReadySet.has(index) ? "opacity-100" : "opacity-0",
                       )}
                       onClick={(e) => {
                         e.preventDefault();
@@ -150,14 +209,18 @@ export default function ProjectCarousel({
                         ref={(el) => {
                           videoRefs.current[index] = el;
                         }}
-                        src={item.src}
+                        // 接近视口且闸门放行后才设置 src，poster 始终先显示
+                        src={canLoadMedia ? item.src : undefined}
+                        poster={item.poster}
                         className="h-full w-full object-cover"
-                        controls
-                        autoPlay
+                        controls={!item.gifLike}
+                        autoPlay={item.gifLike}
                         muted
                         loop
                         playsInline
-                        preload="auto"
+                        preload={
+                          canLoadMedia ? (index === currentIndex ? "auto" : "metadata") : "none"
+                        }
                         onCanPlay={() => handleVideoReady(index)}
                       />
                     </div>
@@ -165,14 +228,13 @@ export default function ProjectCarousel({
                 ) : (
                   <>
                     {/* 图片骨架屏占位 */}
-                    {!loadedSet.has(index) && (
-                      <div className="absolute inset-0 media-skeleton" />
-                    )}
+                    {!loadedSet.has(index) && <div className="absolute inset-0 media-skeleton" />}
                     <Image
                       src={item.src}
                       alt={`${title} - ${index + 1}`}
                       fill
                       loading="eager"
+                      decoding="async"
                       className={cn(
                         "object-cover transition-opacity duration-500",
                         loadedSet.has(index) ? "opacity-100" : "opacity-0",
@@ -214,8 +276,8 @@ export default function ProjectCarousel({
                 <ChevronRight size={16} />
               </button>
 
-              {/* 指示器小圆点 - 仅在当前项不是视频时显示 */}
-              {!isCurrentVideo && (
+              {/* 指示器小圆点 - 仅在当前项不是真实视频时显示 */}
+              {!isCurrentRealVideo && (
                 <div className="absolute bottom-2 left-1/2 flex -translate-x-1/2 gap-1.5 z-10">
                   {media.map((_, idx) => (
                     <div
